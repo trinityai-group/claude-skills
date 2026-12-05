@@ -33,6 +33,8 @@ Only skills we wrote ourselves are here. Client data, keys and internal details 
 | [`vsl`](skills/vsl) | Build a complete Video Sales Letter (VSL) — a direct-response sales video script — for any Trinity company or offer, fast. Trigger when the user s |
 | [`web-taste-references`](skills/web-taste-references) | Curated award-level websites to study before designing or redesigning a site, landing page or app screen, with the specific pattern each one teaches a |
 
+See [STUDY.md](STUDY.md) for the courses behind the course-based skills, and [viral-studio](https://github.com/trinityai-group/viral-studio) for a full tool we built.
+
 ## Install
 
 ```bash
