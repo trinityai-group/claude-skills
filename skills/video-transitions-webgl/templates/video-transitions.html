@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Video transitions</title>
+<!--
+  Shader transitions between videos (or images).
+  Technique: Yuri Artiukh (akella) / Codrops "Experimental Video Transitions with WebGL" (MIT, © Codrops).
+  Rewritten on current three.js (no Curtains.js), 2 textures instead of 3, cover-fit UVs, reduced motion.
+-->
+<style>
+  * { box-sizing: border-box; margin: 0; }
+  html, body { height: 100%; background: #000; color: #fff; font: 16px/1.5 system-ui, sans-serif; }
+  .stage { position: relative; height: 100vh; overflow: hidden; }
+  .stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .stage video { display: none; }
+  nav { position: absolute; left: 0; right: 0; bottom: 2rem; display: flex; gap: .5rem; justify-content: center; z-index: 2; }
+  nav button { font: inherit; color: #fff; background: rgba(0,0,0,.45); border: 1px solid rgba(255,255,255,.35);
+               padding: .55rem 1.1rem; border-radius: 999px; cursor: pointer; }
+  nav button[aria-pressed="true"] { background: #fff; color: #000; }
+  nav button:focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
+</style>
+</head>
+<body>
+<section class="stage" aria-label="Video showcase">
+  <!-- Your own clips. Keep them short, muted, H.264 MP4, ~1080p, under ~5 MB each. -->
+  <video src="videos/1.mp4" muted loop playsinline preload="auto"></video>
+  <video src="videos/2.mp4" muted loop playsinline preload="auto"></video>
+  <video src="videos/3.mp4" muted loop playsinline preload="auto"></video>
+  <nav>
+    <button type="button" data-go="0" aria-pressed="true">First</button>
+    <button type="button" data-go="1" aria-pressed="false">Second</button>
+    <button type="button" data-go="2" aria-pressed="false">Third</button>
+  </nav>
+</section>
+
+<script type="importmap">
+{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js" } }
+</script>
+<script type="module">
+import * as THREE from 'three'
+
+/* ---- tune here ------------------------------------------------------- */
+const EFFECT   = 'circle'   // 'circle' | 'stripes' | 'spin'
+const DURATION = 1.6        // seconds per transition
+const AUTOPLAY = 0          // seconds between automatic switches, 0 = only on click
+/* ---------------------------------------------------------------------- */
+
+const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches
+
+// Each effect gets uFrom/uTo samplers, uProgress 0->1 and cover-fitted uv.
+const EFFECTS = {
+  // Circle grows from the centre; next clip zooms out of it, current is pushed away.
+  circle: `
+    float circle(vec2 uv, float r, float s){ return 1. - smoothstep(r - s, r, length(uv - .5)); }
+    vec4 transition(vec2 uv, vec2 screen){
+      vec2 c = uv - .5;
+      float m = circle(screen, uProgress * .9, .2);
+      vec2 nextUV = uv + c * (m - 1.);
+      vec2 curUV  = uv - c * m * .5 - c * uProgress * .2;
+      return mix(texture2D(uFrom, curUV), texture2D(uTo, nextUV), m);
+    }`,
+  // Thin vertical slices slide diagonally while cross-fading.
+  stripes: `
+    mat2 rot(float a){ float s = sin(a), c = cos(a); return mat2(c, -s, s, c); }
+    vec4 transition(vec2 uv, vec2 screen){
+      vec2 cell = fract(uv * vec2(40., 1.));
+      vec2 a = uv + rot(.785398) * cell * uProgress * .1;
+      vec2 b = uv + rot(.785398) * cell * (1. - uProgress) * .1;
+      return mix(texture2D(uFrom, a), texture2D(uTo, b), uProgress);
+    }`,
+  // A rotating soft edge sweeps the next clip in.
+  spin: `
+    mat2 rot(float a){ float s = sin(a), c = cos(a); return mat2(c, -s, s, c); }
+    vec4 transition(vec2 uv, vec2 screen){
+      float sp = .05, p = uProgress;
+      float col  = smoothstep(.5 - sp, .5 + sp, screen.x);
+      vec2 r = (screen - vec2(.5 - 2. * sp + 4. * sp * p, .5)) * rot(p * 6.28318) + .5;
+      float col1 = smoothstep(.5 + sp, .5 - sp, r.x);
+      float m = p > .5 ? 1. - min(1. - col, 1. - col1) : min(col1, col);
+      return mix(texture2D(uFrom, uv), texture2D(uTo, uv), m);
+    }`
+}
+
+const fragmentShader = `
+  uniform sampler2D uFrom, uTo;
+  uniform float uProgress;
+  uniform vec2 uScale;          // cover-fit
+  varying vec2 vUv;
+  ${EFFECTS[EFFECT]}
+  void main(){
+    vec2 uv = (vUv - .5) * uScale + .5;
+    gl_FragColor = transition(uv, vUv);
+  }`
+const vertexShader = `varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0., 1.); }`
+
+const stage  = document.querySelector('.stage')
+const videos = [...stage.querySelectorAll('video')]
+const buttons = [...stage.querySelectorAll('[data-go]')]
+const textures = videos.map(v => { const t = new THREE.VideoTexture(v); t.colorSpace = THREE.SRGBColorSpace; return t })
+
+const renderer = new THREE.WebGLRenderer({ antialias: false })
+renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5))
+stage.prepend(renderer.domElement)
+const scene = new THREE.Scene()
+const camera = new THREE.Camera()
+const uniforms = {
+  uFrom: { value: textures[0] }, uTo: { value: textures[0] },
+  uProgress: { value: 0 }, uScale: { value: new THREE.Vector2(1, 1) }
+}
+scene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({ uniforms, vertexShader, fragmentShader })))
+
+function resize () {
+  const w = stage.clientWidth, h = stage.clientHeight
+  renderer.setSize(w, h, false)
+  const v = videos[0], va = (v.videoWidth || 16) / (v.videoHeight || 9), sa = w / h
+  uniforms.uScale.value.set(sa < va ? sa / va : 1, sa < va ? 1 : va / sa)
+}
+addEventListener('resize', resize)
+videos[0].addEventListener('loadedmetadata', resize)
+resize()
+
+let current = 0, busy = false, start = 0, next = 0
+function go (i) {
+  if (busy || i === current) return
+  next = i
+  videos[next].play().catch(() => {})
+  uniforms.uFrom.value = textures[current]
+  uniforms.uTo.value = textures[next]
+  buttons.forEach(b => b.setAttribute('aria-pressed', String(+b.dataset.go === next)))
+  if (reduce) { finish(); return }        // reduced motion: straight cut
+  busy = true; start = performance.now()
+}
+function finish () {
+  videos[current].pause()
+  current = next
+  uniforms.uFrom.value = textures[current]
+  uniforms.uProgress.value = 0
+  busy = false
+}
+buttons.forEach(b => b.addEventListener('click', () => go(+b.dataset.go)))
+if (AUTOPLAY) setInterval(() => go((current + 1) % videos.length), AUTOPLAY * 1000)
+
+videos[0].play().catch(() => {})            // muted + playsinline autoplays on iOS too
+const ease = t => t < .5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2
+function frame (now) {
+  if (busy) {
+    const t = Math.min((now - start) / (DURATION * 1000), 1)
+    uniforms.uProgress.value = ease(t)
+    if (t === 1) finish()
+  }
+  renderer.render(scene, camera)
+  requestAnimationFrame(frame)
+}
+requestAnimationFrame(frame)
+</script>
+</body>
+</html>
